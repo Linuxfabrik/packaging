@@ -380,6 +380,18 @@ COMPLETIONDIR=%{buildroot}$(pkg-config --variable=completionsdir bash-completion
 
 
 %check
+%if 0%{?rhel} == 8
+# testRepairDb expects sqlite 3.26 to restore a database truncated to 14000 bytes
+# with `.dump`. The security fixes in sqlite 3.26.0-28.el8_10 dump nothing from it,
+# as sqlite >= 3.42 does, for which upstream truncates to 14400 bytes and makes the
+# open fail (cabcc9b3f4, fail2ban/fail2ban#3586). Run that variant, which keeps
+# every assertion; it passes with sqlite 3.26.0-19.el8_9 and -28.el8_10 on Rocky 8
+# (fail2ban 1.1.1).
+sed --in-place 's/if truncSize >= 14000 and ret > (3,42):/if truncSize >= 14000:/' \
+    fail2ban/tests/databasetestcase.py
+# an upstream change to the test must not leave the sed without effect unnoticed
+grep --quiet --fixed-strings 'if truncSize >= 14000:' fail2ban/tests/databasetestcase.py
+%endif
 %python3 bin/fail2ban-testcases --verbosity=2 --no-network
 
 
