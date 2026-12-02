@@ -1,0 +1,29 @@
+Source: wp-cli
+Maintainer: Linuxfabrik GmbH <info@linuxfabrik.ch>
+Section: web
+Priority: optional
+Standards-Version: 4.6.2
+Homepage: https://wp-cli.org/
+Rules-Requires-Root: no
+Build-Depends: debhelper-compat (= 13),
+               gpg,
+               gpgv,
+               php-cli
+
+Package: wp-cli
+Architecture: all
+Multi-Arch: foreign
+Depends: ${misc:Depends},
+         php-cli,
+         php-curl,
+         php-mbstring,
+         php-mysql,
+         php-zip
+Recommends: default-mysql-client | mariadb-client | virtual-mysql-client
+Description: command line interface for WordPress
+ WP-CLI is the command-line interface for WordPress. You can update plugins,
+ configure multisite installations and much more, without using a web
+ browser.
+ .
+ This package turns off the self-update of WP-CLI; updates come through the
+ package manager.

@@ -246,6 +246,8 @@ gh release upload sources-<name> <tarball>
 
 Where the upstream signs its release tarballs, `PKG_SOURCE_SIGNATURE_URL` names the detached signature. `create-package.sh` fetches it next to the tarball, and the recipe verifies the tarball against the upstream key kept in `files/`, so the build fails on a tarball the upstream did not sign. On RPM that is `%{gpgverify}` in `%prep`, see `packages/fail2ban`. Take the key from the upstream and check its fingerprint against a second source, such as a keyserver or the distribution's packaging, before adding it.
 
+The source may also be a single file instead of a tarball, such as the Phar of `packages/wp-cli`, which is signed itself. `create-deb.sh` puts it into the source tree unchanged and packs it into the orig tarball below `<name>-<version>/`.
+
 The spec uses `%{pkg_version}` / `%{pkg_release}`, injected by `create-rpm.sh`, so the version lives only in the manifest. The build iteration is not part of the manifest: the release workflow counts it up per version (see below).
 
 DEB versions carry the target distro after the iteration, as packages.sury.org does: `4.5.8-1+debian13`, `4.5.8-1+ubuntu24.04`. Without it, the builds for different suites share one file name, which a repository with one pool for all suites cannot hold. A newer distro release also sorts higher, so a dist-upgrade picks up its build.

@@ -1,0 +1,47 @@
+#!/bin/sh
+# Entry point of the packaged WP-CLI, after the launcher of upstream's own
+# recipes (wp-cli-bundle/utils/wp-cli-updatedeb.sh, wp-cli-updaterpm.sh): it
+# selects the PHP interpreter, honouring WP_CLI_PHP and WP_CLI_PHP_ARGS, and runs
+# the Phar below /usr/share/wp-cli.
+#
+# The package manager owns the Phar, so the self-update of WP-CLI is off. WP-CLI
+# replaces the Phar it runs from whenever the caller may write it: `wp cli
+# update` on request, and the automatic update check on an interactive terminal
+# offers to do so once a day (php/commands/src/CLI_Command.php,
+# php/WP_CLI/Runner.php, verified against wp-cli 3.0.0). As root, both would
+# overwrite the packaged file.
+
+export WP_CLI_DISABLE_AUTO_CHECK_UPDATE=1
+
+# `wp cli update`: global parameters take the form --name=value and may come
+# first, so the first two words that are not options are the command.
+command=''
+for arg in "$@"; do
+    case "$arg" in
+    -*) continue ;;
+    esac
+    if [ -z "$command" ]; then
+        command="$arg"
+        continue
+    fi
+    if [ "$command" = 'cli' ] && [ "$arg" = 'update' ]; then
+        echo 'Error: WP-CLI is managed by the system package manager, update it there.' >&2
+        exit 1
+    fi
+    break
+done
+
+if [ -n "${WP_CLI_PHP:-}" ]; then
+    php="$WP_CLI_PHP"
+else
+    php="$(command -v php)"
+fi
+if [ -z "$php" ]; then
+    echo 'Error: no PHP interpreter found, install the PHP CLI or set WP_CLI_PHP.' >&2
+    exit 1
+fi
+export WP_CLI_PHP_USED="$php"
+
+# WP_CLI_PHP_ARGS is intentionally unquoted, so several arguments are split.
+# shellcheck disable=SC2086
+exec "$php" ${WP_CLI_PHP_ARGS:-} /usr/share/wp-cli/wp-cli.phar "$@"
