@@ -22,11 +22,22 @@ DEBIAN_DIR="$1"
 echo "✅ Prepare debian source tree"
 # debuild expects the upstream tarball as <source>_<version>.orig.tar.gz.
 orig="$PKG_DIR_SOURCES/${PKG_NAME}_${PKG_VERSION}.orig.tar.gz"
-mv "$PKG_DIR_SOURCES/$PKG_SOURCE_TARBALL" "$orig"
-
 src="$PKG_DIR_SOURCES/$PKG_NAME-$PKG_VERSION"
 mkdir "$src"
-tar --extract --ungzip --file "$orig" --directory "$src" --strip 1
+case "$PKG_SOURCE_TARBALL" in
+*.tar.gz | *.tgz)
+    mv "$PKG_DIR_SOURCES/$PKG_SOURCE_TARBALL" "$orig"
+    tar --extract --ungzip --file "$orig" --directory "$src" --strip 1
+    ;;
+*)
+    # A source that is a single file, such as the Phar of wp-cli: it goes into
+    # the source tree unchanged, so the recipe can check its signature, and is
+    # packed into the orig tarball the way an upstream tarball looks.
+    cp --archive "$PKG_DIR_SOURCES/$PKG_SOURCE_TARBALL" "$src/"
+    tar --create --gzip --directory "$PKG_DIR_SOURCES" --file "$orig" \
+        "$PKG_NAME-$PKG_VERSION"
+    ;;
+esac
 
 cp --archive "$DEBIAN_DIR" "$src/debian"
 
