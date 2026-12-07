@@ -37,6 +37,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+* glances: Debian 12 and Ubuntu 24.04 stay on glances 4.5.9, the web server of glances 5 needs a newer pydantic than they ship.
 * `linuxfabrik-release`: if repo.linuxfabrik.ch cannot be reached, dnf skips the Linuxfabrik repositories with a warning instead of failing.
 * `linuxfabrik-release`: new packages show up within six hours with dnf and within ten minutes with zypper. Before, dnf took up to two days, and zypper needed a manual `zypper refresh`.
 * `linuxfabrik-release`: unattended dnf runs such as `dnf-makecache.service` work right after the installation. The check of the repository metadata signature (`repo_gpgcheck`) is off, packages are still signature-checked.

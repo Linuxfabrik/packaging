@@ -53,10 +53,9 @@ Requires:       python3-uvicorn
 # on SUSE. shtab (shell completion with --print-completion) is optional and not
 # in SLE 16.
 Requires:       python3-curses
-Requires:       python3-defusedxml
 Requires:       python3-Jinja2
-Requires:       python3-packaging
 Requires:       python3-psutil >= 5.6.7
+Requires:       python3-requests
 # openSUSE ships glances as python3XX-Glances, with the unit file in
 # glances-common; this package replaces both.
 Obsoletes:      %{primary_python}-Glances < %{version}-%{release}
