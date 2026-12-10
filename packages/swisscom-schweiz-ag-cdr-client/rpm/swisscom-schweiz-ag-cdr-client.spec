@@ -67,7 +67,8 @@ The curaLINE Client exchanges documents with the curaLINE Document Routing
 uploads the files of a source folder and puts the documents it downloads into
 a target folder.
 
-This package contains the service. The UI is in %{name}-gui.
+This package contains the service. The UI is in
+%{name}-gui.
 
 %if %{with gui}
 %package gui
@@ -120,6 +121,10 @@ rm --recursive %{buildroot}%{appdir}/lib/systemd
 ln --symbolic %{appdir}/bin/cdr-client-ui %{buildroot}%{_bindir}/cdr-client-ui
 install -d %{buildroot}%{_datadir}
 cp --archive share/applications share/icons share/metainfo %{buildroot}%{_datadir}/
+# Conveyor's desktop entry names no main category, which desktop-file-validate
+# and appstreamcli reject
+sed --in-place 's|^Categories=.*|Categories=Network;FileTransfer;|' \
+    %{buildroot}%{_datadir}/applications/com.swisscom.health.des.cdr.cdr-client.desktop
 %else
 rm %{buildroot}%{appdir}/bin/cdr-client-ui %{buildroot}%{appdir}/lib/app/conf/logback-ui.xml
 for lib in %{guilibs}; do

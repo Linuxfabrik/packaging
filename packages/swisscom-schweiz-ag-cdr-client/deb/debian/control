@@ -29,6 +29,7 @@ Architecture: amd64
 Depends: ${misc:Depends},
          hicolor-icon-theme,
          libasound2t64 | libasound2,
+         libc6,
          libdbus-1-3,
          libfontconfig1,
          libgl1,
