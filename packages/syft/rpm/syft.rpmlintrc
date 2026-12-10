@@ -1,0 +1,6 @@
+# syft is a static Go binary, as upstream builds it (see the spec)
+addFilter(r"statically-linked-binary /usr/bin/syft$")
+# the licenses of the bundled Go modules, many of them identical texts
+addFilter(r"files-duplicated-waste")
+# package formats named in the description
+addFilter(r"spelling-error \('(apk|dpkg)'")

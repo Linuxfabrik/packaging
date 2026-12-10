@@ -1,0 +1,8 @@
+# The venv holds the wheels of the lockfile as pip installs them, with the
+# libraries they bundle and the venv's own interpreter in their shebangs.
+embedded-library * [usr/lib64/linuxfabrik-monitoring-plugins/venv/*]
+python3-script-but-no-python3-dep */venv/bin/python3 *
+wrong-path-for-interpreter */venv/bin/python3 *
+# The bytecode ships with the package: the monitoring user cannot write below
+# /usr/lib64, so without it every check run would compile the imports again.
+package-installs-python-pycache-dir [usr/lib64/linuxfabrik-monitoring-plugins/venv/*]

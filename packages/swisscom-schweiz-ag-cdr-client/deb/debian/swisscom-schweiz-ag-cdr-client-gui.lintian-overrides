@@ -1,0 +1,4 @@
+# The Java runtime and the native libraries Swisscom's build bundles, left as
+# Swisscom built them.
+embedded-library * [usr/lib/swisscom-schweiz-ag/cdr-client/*]
+unstripped-binary-or-object [usr/lib/swisscom-schweiz-ag/cdr-client/*]

@@ -1,0 +1,4 @@
+# exo is a static Go binary, as upstream builds it (see the spec)
+addFilter(r"statically-linked-binary /usr/bin/exo$")
+# the licenses of the bundled Go modules, many of them identical texts
+addFilter(r"files-duplicated-waste")

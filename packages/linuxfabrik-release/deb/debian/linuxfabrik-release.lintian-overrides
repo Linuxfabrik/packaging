@@ -1,0 +1,2 @@
+# the APT source of the Linuxfabrik repository is what this package is for
+package-installs-apt-sources [etc/apt/sources.list.d/linuxfabrik.sources]

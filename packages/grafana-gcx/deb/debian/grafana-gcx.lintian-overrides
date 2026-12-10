@@ -1,0 +1,2 @@
+# gcx is a static Go binary, as upstream builds it
+statically-linked-binary [usr/bin/gcx]

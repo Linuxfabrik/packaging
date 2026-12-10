@@ -1,0 +1,17 @@
+# Findings both reference specs have as well (Fedora's for EL and Fedora,
+# openSUSE's for SLES), kept so the specs can still be diffed against them:
+
+# the test data of fail2ban-tests, which fail2ban-testcases runs as they are
+addFilter(r"fail2ban-tests\.\w+: E: (env-script-interpreter|htaccess-file|zero-length) /usr/lib/python3\.\d+/site-packages/fail2ban/tests/")
+# upstream's license headers
+addFilter(r"incorrect-fsf-address ")
+# an ignorecommand fail2ban runs, shipped as configuration to adapt
+addFilter(r"executable-marked-as-config-file /etc/fail2ban/filter\.d/ignorecommands/")
+# the logrotate file of the Fedora spec, for a log in /var/log
+addFilter(r"incoherent-logrotate-file /etc/logrotate\.d/fail2ban")
+addFilter(r"logrotate-log-dir-not-packaged /var/log")
+addFilter(r"missing-dependency-to-logrotate ")
+# openSUSE builds fail2ban for each architecture, not as noarch
+addFilter(r"fail2ban(-tests)?\.(aarch64|x86_64): E: no-binary")
+# commands and terms in the descriptions, and a typo both reference specs have
+addFilter(r"spelling-error \((\"wrapper's\"|'sendmail'|'sshd'|'testcases'|'testscases')")

@@ -1,0 +1,4 @@
+# Requires kept from Fedora's spec, so it can still be diffed against it
+addFilter(r"explicit-lib-dependency libimagequant")
+# a term of the trade in the description
+addFilter(r"spelling-error \('Quantized'")
