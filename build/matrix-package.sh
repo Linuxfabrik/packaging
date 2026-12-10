@@ -7,7 +7,8 @@
 #
 # For every target distro in PKG_TARGET_DISTROS, build the matching container
 # image from build/containerfiles/<distro> and run create-package.sh inside it,
-# then smoke-test the result in a fresh container of the same distro.
+# then smoke-test the result in a fresh container of the same distro and lint it
+# (rpmlint, lintian).
 # Built packages land on the host under PKG_DIR_PACKAGED/<distro>.
 #
 # Required environment:
@@ -56,4 +57,6 @@ for distro in $PKG_TARGET_DISTROS; do
         /bin/bash /repo/build/create-package.sh
 
     bash "$PKG_DIR_REPO/build/smoke-test-package.sh" "$distro"
+
+    bash "$PKG_DIR_REPO/build/lint-package.sh" "$distro"
 done
