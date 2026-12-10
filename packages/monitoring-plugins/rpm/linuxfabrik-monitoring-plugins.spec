@@ -72,18 +72,26 @@ Recommends:     %{name}-selinux = %{version}-%{release}
 
 
 %description
-This Enterprise Class Check Plugin Collection offers a bunch of Nagios-compatible check plugins for Icinga, Naemon, Nagios, OP5, Shinken, Sensu and other monitoring applications. Each plugin is a stand-alone command line tool that provides a specific type of check. Typically, your monitoring software will run these check plugins to determine the current status of hosts and services on your network.
+This Enterprise Class Check Plugin Collection offers a bunch of
+Nagios-compatible check plugins for Icinga, Naemon, Nagios, OP5, Shinken, Sensu
+and other monitoring applications. Each plugin is a stand-alone command line
+tool that provides a specific type of check. Typically, your monitoring
+software will run these check plugins to determine the current status of hosts
+and services on your network.
 
 %if 0%{?rhel} || 0%{?fedora}
 %package        selinux
 Summary:        SELinux support for Linuxfabrik's Monitoring Plugin Collection
+# the CIL policy module only, the same on every architecture
+BuildArch:      noarch
 Requires:       %{name} = %{version}-%{release}
 Requires(post): policycoreutils, %{name}
 Requires(preun): policycoreutils, %{name}
 Requires(postun): policycoreutils
 
 %description selinux
-This package adds SELinux enforcement to the Linuxfabrik Monitoring Plugin Collection.
+This package adds SELinux enforcement to the Linuxfabrik Monitoring Plugin
+Collection.
 %endif
 
 %prep
