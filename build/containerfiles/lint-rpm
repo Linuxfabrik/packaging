@@ -1,0 +1,8 @@
+# rpmlint for every RPM target, whatever distro it was built for: one current
+# rpmlint, so findings and filters do not differ by rpmlint 1.x on EL 8/9 and
+# SLE 15, 2.x on EL 10 and Fedora, and none on SLE 16. Not a target distro, see
+# build/lint-package.sh.
+FROM registry.fedoraproject.org/fedora:44
+
+RUN dnf --assumeyes install --nodocs rpmlint && \
+    dnf clean all
