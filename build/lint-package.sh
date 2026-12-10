@@ -10,12 +10,9 @@
 # (build/containerfiles/lint-rpm, lint-deb) instead of the build container, so
 # every target is checked by the same, current version of the tool.
 #
-# The findings go to the build log. They do not fail the build yet, as the
-# packages bundling a venv or a Go binary report hundreds of them; on GitHub
-# Actions a warning annotation points to them.
-#
-# A package filters findings it keeps on purpose, each with a comment saying
-# why: RPM in an rpmlintrc next to its spec (`addFilter("regex")`), DEB in a
+# An error fails the build, a warning goes to the build log only. A package
+# filters findings it keeps on purpose, each with a comment saying why: RPM in
+# an rpmlintrc next to its spec (`addFilter("regex")`), DEB in a
 # debian/<package>.lintian-overrides, which dh_lintian installs.
 #
 # Required environment:
@@ -35,8 +32,8 @@ source "$PKG_DIR_REPO/packages/$PKG_NAME/package.conf"
 case "$distro" in
 debian-* | ubuntu-*)
     format='deb'
-    # run as nobody, lintian warns against running as root
-    lint=(lintian --info)
+    # Exit code 2 for an error, 1 for a check that failed to run.
+    lint=(lintian --fail-on error --info)
     # Ubuntu's dpkg-deb compresses the members with zstd, which Debian's
     # lintian reports as malformed. Verified with lintian 2.122.0 from
     # Debian 13 on wp-cli 3.0.1 built for ubuntu-v2604; --profile ubuntu
@@ -44,10 +41,19 @@ debian-* | ubuntu-*)
     case "$distro" in
     ubuntu-*) lint+=(--suppress-tags malformed-deb-archive) ;;
     esac
+    # The debhelper of these suites installs systemd units below /lib, as
+    # their /usr-merge policy wants it, which lintian 2.122.0 reports as
+    # aliased. Verified on fail2ban 1.1.1, flagged for debian-v12 and
+    # ubuntu-v2204, not for debian-v13 and ubuntu-v2404.
+    case "$distro" in
+    debian-v11 | debian-v12 | ubuntu-v2204) lint+=(--suppress-tags aliased-location) ;;
+    esac
     ;;
 rocky-* | rhel-* | almalinux-* | centos-* | fedora-* | sles-*)
     format='rpm'
-    lint=(rpmlint)
+    # Exit code 64 for an error. A filter often applies to some targets only,
+    # so an unused one is no error.
+    lint=(rpmlint --ignore-unused-rpmlintrc)
     rpmlintrc="${PKG_RPM_SPEC%.spec}.rpmlintrc"
     if [ -f "$PKG_DIR_REPO/packages/$PKG_NAME/$rpmlintrc" ]; then
         lint+=(--rpmlintrc "/package/$rpmlintrc")
@@ -66,7 +72,6 @@ podman build \
     --tag "packaging-lint-$format"
 
 echo "✅ Lint the $distro packages of $PKG_NAME"
-set +e
 podman run \
     --arch "$PKG_OCI_ARCH" \
     --mount "type=bind,source=$PKG_DIR_PACKAGED/$distro,destination=/packaged,relabel=private,ro=true" \
@@ -75,12 +80,3 @@ podman run \
     --user 65534:65534 \
     "packaging-lint-$format" \
     /bin/bash -c "${lint[*]} /packaged/*.$format"
-rc=$?
-set -e
-
-if [ "$rc" -ne 0 ]; then
-    echo "⚠️ ${lint[0]} reports findings for $PKG_NAME on $distro (exit code $rc)"
-    if [ -n "${GITHUB_ACTIONS:-}" ]; then
-        echo "::warning title=${lint[0]}: $PKG_NAME on $distro::${lint[0]} reports findings (exit code $rc), see the build log"
-    fi
-fi
