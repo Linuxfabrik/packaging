@@ -31,6 +31,7 @@ BuildArch:      noarch
 BuildRequires:  python3-devel
 BuildRequires:  systemd-rpm-macros
 %if 0%{?suse_version}
+BuildRequires:  fdupes
 # SUSE's python-rpm-macros have %%pyproject_wheel and %%pyproject_install, but
 # neither %%pyproject_buildrequires nor %%pyproject_save_files, so the build
 # backend is listed here and the files below (as in openSUSE's
@@ -82,6 +83,10 @@ sed -i 's/^license = "\(.*\)"$/license = {text = "\1"}/' pyproject.toml
 # suggests `pip install --upgrade`, which is wrong for an RPM-managed install.
 sed -i 's/^check_update=true/check_update=false/' conf/glances.conf
 
+# The modules carry a shebang but are not executable (rpmlint:
+# non-executable-script); the glances command comes from the entry point.
+find glances -name '*.py' -exec sed --in-place '1{\@^#!/usr/bin/env python@d}' '{}' +
+
 %if !0%{?suse_version}
 %generate_buildrequires
 %pyproject_buildrequires
@@ -98,6 +103,10 @@ sed -i 's/^check_update=true/check_update=false/' conf/glances.conf
 
 install -D -p -m 0644 %{SOURCE1} %{buildroot}%{_unitdir}/%{name}.service
 install -D -p -m 0644 conf/glances.conf %{buildroot}%{_sysconfdir}/glances/glances.conf
+%if 0%{?suse_version}
+# identical .pyc and .opt-1.pyc as hard links, as EL and Fedora do it
+%fdupes %{buildroot}%{python3_sitelib}
+%endif
 
 %post
 %systemd_post %{name}.service

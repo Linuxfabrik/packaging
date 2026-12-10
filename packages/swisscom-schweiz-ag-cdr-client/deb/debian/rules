@@ -35,6 +35,10 @@ override_dh_auto_install:
 	mv $(addprefix $(BASE)$(APPDIR)/lib/runtime/lib/,libLinuxTray.so libnucleus_linux_theme.so libskiko-linux-x64.so) $(GUI)$(APPDIR)/lib/runtime/lib/
 	ln --symbolic $(APPDIR)/bin/cdr-client-ui $(GUI)/usr/bin/cdr-client-ui
 	cp --archive share/applications share/icons share/metainfo $(GUI)/usr/share/
+	# Conveyor's desktop entry names no main category, which
+	# desktop-file-validate and appstreamcli reject
+	sed --in-place 's|^Categories=.*|Categories=Network;FileTransfer;|' \
+		$(GUI)/usr/share/applications/com.swisscom.health.des.cdr.cdr-client.desktop
 
 # Leave the binaries of the bundled Java runtime as Swisscom built them, and
 # keep its private libraries out of the shlibs and ldconfig handling.

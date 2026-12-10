@@ -1,0 +1,6 @@
+# gcx is a static Go binary, as upstream builds it (see the spec)
+addFilter(r"statically-linked-binary /usr/bin/gcx$")
+# the licenses of the bundled Go modules, many of them identical texts
+addFilter(r"files-duplicated-waste")
+# product terms in the description
+addFilter(r"spelling-error \('datasources'")

@@ -1,0 +1,4 @@
+# The repacked RPM keeps upstream's paths and dependencies, so it updates hosts
+# that installed upstream's package (see the spec).
+addFilter(r"dir-or-file-in-usr-local ")
+addFilter(r"explicit-lib-dependency ")

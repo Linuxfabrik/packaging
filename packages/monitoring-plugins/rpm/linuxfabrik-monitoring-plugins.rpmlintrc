@@ -1,0 +1,7 @@
+# The venv holds the wheels of the lockfile as pip installs them: modules with
+# a shebang, empty files, tests, identical files in several wheels.
+addFilter(r"(non-executable-script|script-without-shebang|zero-length) /usr/lib64/linuxfabrik-monitoring-plugins/venv/")
+addFilter(r"files-duplicated-waste ")
+# sudoers drop-ins are 0440, as sudo expects them
+addFilter(r"non-readable /etc/sudoers\.d/linuxfabrik-monitoring-plugins 440")
+addFilter(r"non-readable /usr/share/linuxfabrik-monitoring-plugins/sudoers/RedHat-logging\.sudoers 440")

@@ -1,0 +1,7 @@
+# The Java runtime and the native libraries Swisscom's build bundles, left as
+# Swisscom built them (see the spec): no executable bit, no soname, a runpath
+# to the bundled runtime, and the license texts of the OpenJDK.
+addFilter(r"(binary-or-shlib-defines-rpath|incorrect-fsf-address|invalid-soname|shared-library-not-executable) /usr/lib/swisscom-schweiz-ag/cdr-client/")
+addFilter(r"incorrect-fsf-address /usr/share/licenses/swisscom-schweiz-ag-cdr-client/legal/")
+# product names in the descriptions
+addFilter(r"spelling-error \('(curaLINE|gui)'")

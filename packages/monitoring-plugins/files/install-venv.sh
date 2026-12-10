@@ -49,5 +49,8 @@ wheels="$(mktemp --directory)"
     --requirement "$requirements"
 "$venv/bin/pip" uninstall --yes setuptools wheel
 "$venv/bin/python" -m pip uninstall --yes pip
+# Python 3.13 and later put a .gitignore into every venv, which has no place in
+# a package (rpmlint: version-control-internal-file).
+rm --force "$venv/.gitignore"
 
 rm --recursive --force "$wheels"

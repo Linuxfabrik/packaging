@@ -52,6 +52,10 @@ cp -p -r deploy dnsapi notify %{buildroot}%{_datadir}/acme.sh/
 rm -f %{buildroot}%{_datadir}/acme.sh/*/README.md
 # executable like in the Debian package, they carry a shebang
 find %{buildroot}%{_datadir}/acme.sh -name '*.sh' -exec chmod 0755 '{}' +
+# No /usr/bin/env in shebangs (rpmlint: env-script-interpreter). EL and Fedora
+# rewrite them in brp-mangle-shebangs, SLES has no such step.
+find %{buildroot}%{_datadir}/acme.sh -type f -name '*.sh' \
+    -exec sed --in-place '1s|^#!/usr/bin/env sh$|#!/bin/sh|' '{}' +
 install -D -p -m 0755 %{SOURCE1} %{buildroot}%{_bindir}/acme.sh
 install -D -p -m 0644 acme.sh.1 %{buildroot}%{_mandir}/man1/acme.sh.1
 install -D -p -m 0644 acme.sh.completion %{buildroot}%{_datadir}/bash-completion/completions/acme.sh
