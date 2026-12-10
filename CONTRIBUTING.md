@@ -276,6 +276,8 @@ For third-party software, do not write a recipe from scratch. Start from the dis
 
 This gets the per-distro details right, and they differ more than they look: dependency names, the split between hard dependencies and optional ones, the license identifier and the build steps. For example, glances' web-UI dependencies are hard requirements in the Fedora spec but optional in another distribution's packaging. Keep only the Linuxfabrik-specific deltas on top of the reference: the shared `files/`, the version injected from `package.conf`, and the locally provided source tarball.
 
+Beyond the reference, RPM recipes follow the [Fedora Packaging Guidelines](https://docs.fedoraproject.org/en-US/packaging-guidelines/) and DEB recipes the [Debian Policy Manual](https://www.debian.org/doc/debian-policy/), except where this document says otherwise, e.g. for the version and the generated changelog. A review comment that relies on a rule cites its section.
+
 
 ## Split packages for GUI applications
 
