@@ -2,6 +2,7 @@
 # deltas to Fedora:
 # - version and release injected from package.conf
 # - Source0 from kornelski/pngquant, where github.com/pornel redirects to
+# - no EL < 8 libpng patch, as no target is older than EL 8
 # - this header
 # Everything else follows Fedora, so a later Fedora spec can be diffed against
 # this one and merged. Verified to build and pass %%check on Rocky 10 with
@@ -25,8 +26,6 @@ License:        GPL-3.0-or-later
 
 URL:            http://%{name}.org
 Source0:        https://github.com/kornelski/%{name}/archive/%{version}/%{name}-%{version}.tar.gz
-# Comment out failing test on EL < 8 due to old libpng
-Patch1:         pngquant-old_libpng.patch
 
 BuildRequires:  gcc
 BuildRequires:  make
@@ -51,9 +50,6 @@ their 24/32-bit version. %{name} uses the median cut algorithm.
 
 %prep
 %setup -q
-%if 0%{?rhel} &&  0%{?rhel} < 8
-%patch -P1 -p1 -b .oldlibpng
-%endif
 
 # Relax version check for compatibility with newer libimagequant
 sed -i 's/fgrep 2./grep -E "2|4."/' test/test.sh
