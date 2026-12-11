@@ -1,0 +1,73 @@
+# Example connection of strongswan-fortigate to a FortiGate dialup VPN (IKEv2,
+# PSK, EAP-MSCHAPv2 plus a second factor), as
+# /etc/opt/strongswan-fortigate/swanctl/conf.d/fortigate.conf
+# (mode 0600, it holds secrets). Load and connect:
+#
+#   swanctl-fortigate --load-all
+#   swanctl-fortigate --initiate --child fortigate
+#
+# The FortiGate side: phase1-interface with `type dynamic`, `ike-version 2`,
+# `mode-cfg enable`, `eap enable`, a psksecret and an authusrgrp.
+#
+# DNS servers the FortiGate sends are not used (no resolve plugin). The log:
+# journalctl --unit strongswan-fortigate
+
+connections {
+    fortigate {
+        version = 2
+        remote_addrs = 192.0.2.1
+
+        # `set proposal` and `set dhgrp` of the phase1-interface
+        proposals = aes256-sha256-ecp384-modp2048, aes256gcm16-prfsha384-ecp384-modp2048
+
+        # `set network-id` of a phase1 with `set network-overlay enable`
+        # fortigate_network_id = 3
+
+        # Key the AUTH payloads after EAP as a FortiGate expects them after a
+        # second factor
+        fortigate_auth_key = skp
+
+        # mode-cfg: an address from `set ipv4-name`
+        vips = 0.0.0.0
+        dpd_delay = 30s
+        send_certreq = no
+
+        local {
+            # the second factor (EAP-GTC) is accepted as the FortiGate
+            # announces it after EAP-MSCHAPv2
+            auth = eap-mschapv2
+            eap_id = linuxfabrik
+        }
+        remote {
+            auth = psk
+            id = %any
+        }
+        children {
+            fortigate {
+                # `set ipv4-split-include` of the phase1-interface
+                remote_ts = 198.51.100.15/32
+
+                # `set proposal` and `set dhgrp` of the phase2-interface
+                esp_proposals = aes256gcm16-ecp384, aes256-sha512-ecp384
+
+                # `set keylifeseconds`, rekeyed before the FortiGate expires it
+                life_time = 6h
+                rekey_time = 330m
+                dpd_action = restart
+            }
+        }
+    }
+}
+
+secrets {
+    ike-fortigate {
+        # the FortiGate's IKE identity, so no other connection uses this PSK
+        id-1 = 192.0.2.1
+        secret = "linuxfabrik"
+    }
+    eap-fortigate {
+        id-1 = linuxfabrik
+        id-2 = 192.0.2.1
+        secret = "linuxfabrik"
+    }
+}

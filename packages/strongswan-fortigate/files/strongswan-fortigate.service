@@ -1,0 +1,16 @@
+[Unit]
+Description=strongSwan IKE daemon with FortiGate compatibility (swanctl)
+Documentation=https://docs.strongswan.org/
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+ExecStart=/opt/strongswan-fortigate/sbin/charon-systemd
+ExecStartPost=/opt/strongswan-fortigate/sbin/swanctl --load-all --noprompt
+ExecReload=/opt/strongswan-fortigate/sbin/swanctl --reload
+ExecReload=/opt/strongswan-fortigate/sbin/swanctl --load-all --noprompt
+Restart=on-abnormal
+
+[Install]
+WantedBy=multi-user.target

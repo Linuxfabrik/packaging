@@ -1,0 +1,463 @@
+Linuxfabrik: FortiGate multi-factor EAP (charon.fortigate_compat,
+connections.<conn>.fortigate_auth_key)
+
+Verified 2026-12-11 against a FortiGate, user with email two-factor
+authentication: after EAP-MSCHAPv2 the FortiGate sends the EAP-Success
+03 <id> 00 05 06, the trailing byte being the type of the next method
+(EAP-GTC), which RFC 3748 does not allow. With charon.fortigate_compat the
+client accepts it, keeps the MSK, sends its last EAP response again, and
+continues with the announced method (EAP-Identity, then EAP-GTC). With
+fortigate_auth_key = skp in the connection, the AUTH payloads after EAP are
+keyed with SK_pi/SK_pr instead of the MSK, which the FortiGate requires
+(AUTHENTICATION_FAILED otherwise). Never in EAP-only mode, at most three
+factors. Without the options strongSwan behaves as upstream.
+
+--- a/conf/options/charon.opt
++++ b/conf/options/charon.opt
+@@ -162,6 +162,16 @@
+ 	Violate RFC 5998 and use EAP-only authentication even if the peer did not
+ 	send an EAP_ONLY_AUTHENTICATION notify during IKE_AUTH.
+ 
++charon.fortigate_compat = no
++	Enable compatibility with FortiGate multi-factor EAP authentication.
++
++	As client, accept an EAP-Success with data, which a FortiGate sends when it
++	continues with another factor (e.g. EAP-GTC for a token sent by email)
++	after one passed, and continue with the EAP method it announces there in
++	the same IKE_AUTH exchange, even if another one is configured. At most
++	three factors are accepted. See also **connections.<conn>.fortigate_auth_key**
++	in swanctl.conf and **charon.plugins.eap-gtc.token_command**.
++
+ charon.fragment_size = 1280
+ 	Maximum size (complete IP datagram size in bytes) of a sent IKE fragment
+ 	when using proprietary IKEv1 or standardized IKEv2 fragmentation, defaults
+--- a/src/libcharon/config/ike_cfg.h
++++ b/src/libcharon/config/ike_cfg.h
+@@ -249,6 +249,14 @@
+ 	bool (*get_fortigate_network_id)(ike_cfg_t *this, uint8_t *id);
+ 
+ 	/**
++	 * Whether to key the AUTH payloads after EAP with SK_pi/SK_pr instead of
++	 * the MSK, as a FortiGate expects after multi-factor authentication.
++	 *
++	 * @return				TRUE to use SK_pi/SK_pr
++	 */
++	bool (*fortigate_auth_skp)(ike_cfg_t *this);
++
++	/**
+ 	 * Get the first algorithm of a certain transform type that's contained in
+ 	 * any of the configured proposals.
+ 	 *
+@@ -317,6 +325,8 @@
+ 	bool send_fortigate_network_id;
+ 	/** FortiGate network ID, see send_fortigate_network_id */
+ 	uint8_t fortigate_network_id;
++	/** Key the AUTH payloads after EAP with SK_pi/SK_pr (FortiGate) */
++	bool fortigate_auth_skp;
+ 	/** DSCP value to send IKE packets with */
+ 	uint8_t dscp;
+ };
+--- a/src/libcharon/config/ike_cfg.c
++++ b/src/libcharon/config/ike_cfg.c
+@@ -127,6 +127,11 @@
+ 	uint8_t fortigate_network_id;
+ 
+ 	/**
++	 * key the AUTH payloads after EAP with SK_pi/SK_pr
++	 */
++	bool fortigate_auth_skp;
++
++	/**
+ 	 * DSCP value to use on sent IKE packets
+ 	 */
+ 	uint8_t dscp;
+@@ -180,6 +185,12 @@
+ 	return this->send_fortigate_network_id;
+ }
+ 
++METHOD(ike_cfg_t, fortigate_auth_skp, bool,
++	private_ike_cfg_t *this)
++{
++	return this->fortigate_auth_skp;
++}
++
+ /**
+  * Common function for resolve_me/other
+  */
+@@ -431,6 +442,7 @@
+ 		this->send_fortigate_network_id ==
+ 									other->send_fortigate_network_id &&
+ 		this->fortigate_network_id == other->fortigate_network_id &&
++		this->fortigate_auth_skp == other->fortigate_auth_skp &&
+ 		streq(this->me, other->me) &&
+ 		streq(this->other, other->other) &&
+ 		this->my_port == other->my_port &&
+@@ -632,6 +644,7 @@
+ 			.fragmentation = _fragmentation,
+ 			.childless = _childless,
+ 			.get_fortigate_network_id = _get_fortigate_network_id,
++			.fortigate_auth_skp = _fortigate_auth_skp,
+ 			.resolve_me = _resolve_me,
+ 			.resolve_other = _resolve_other,
+ 			.match_me = _match_me,
+@@ -659,6 +672,7 @@
+ 		.childless = data->childless,
+ 		.send_fortigate_network_id = data->send_fortigate_network_id,
+ 		.fortigate_network_id = data->fortigate_network_id,
++		.fortigate_auth_skp = data->fortigate_auth_skp,
+ 		.me = strdup(data->local),
+ 		.my_ranges = linked_list_create(),
+ 		.my_hosts = linked_list_create(),
+--- a/src/libcharon/encoding/payloads/eap_payload.c
++++ b/src/libcharon/encoding/payloads/eap_payload.c
+@@ -136,8 +136,20 @@
+ 		{
+ 			if (this->data.len != 4)
+ 			{
+-				DBG1(DBG_ENC, "EAP Success/Failure has data");
+-				return FAILED;
++				/* RFC 3748 allows no data here. A FortiGate appends the EAP
++				 * type of the next method to the EAP-Success of a factor when
++				 * it continues with another one (multi-factor authentication).
++				 * Accepted only if enabled, eap_authenticator_t handles it, and
++				 * fails on an EAP-Failure as on any other. */
++				if (!lib->settings->get_bool(lib->settings,
++								"%s.fortigate_compat", FALSE, lib->ns))
++				{
++					DBG1(DBG_ENC, "EAP Success/Failure has data");
++					return FAILED;
++				}
++				DBG2(DBG_ENC, "EAP %N has data, accepted for FortiGate "
++					 "compatibility: %B", eap_code_names, code,
++					 &this->data);
+ 			}
+ 			break;
+ 		}
+--- a/src/libcharon/plugins/vici/vici_config.c
++++ b/src/libcharon/plugins/vici/vici_config.c
+@@ -272,6 +272,7 @@
+ 	fragmentation_t fragmentation;
+ 	childless_t childless;
+ 	int fortigate_network_id;
++	bool fortigate_auth_skp;
+ 	unique_policy_t unique;
+ 	uint32_t keyingtries;
+ 	uint32_t local_port;
+@@ -401,6 +402,8 @@
+ 		DBG2(DBG_CFG, "  fortigate_network_id = %d",
+ 			 data->fortigate_network_id);
+ 	}
++	DBG2(DBG_CFG, "  fortigate_auth_key = %s",
++		 data->fortigate_auth_skp ? "skp" : "msk");
+ 	DBG2(DBG_CFG, "  unique = %N", unique_policy_names, data->unique);
+ 	DBG2(DBG_CFG, "  keyingtries = %u", data->keyingtries);
+ 	DBG2(DBG_CFG, "  reauth_time = %llu", data->reauth_time);
+@@ -1525,6 +1528,25 @@
+ }
+ 
+ /**
++ * Parse the key for the AUTH payloads after EAP with a FortiGate (msk|skp)
++ */
++CALLBACK(parse_fortigate_auth_key, bool,
++	bool *out, chunk_t v)
++{
++	if (chunk_equals(v, chunk_from_str("msk")))
++	{
++		*out = FALSE;
++		return TRUE;
++	}
++	if (chunk_equals(v, chunk_from_str("skp")))
++	{
++		*out = TRUE;
++		return TRUE;
++	}
++	return FALSE;
++}
++
++/**
+  * Parse a cert_policy_t
+  */
+ CALLBACK(parse_send_cert, bool,
+@@ -1752,6 +1774,8 @@
+ 		VICI_RULE_CUSTOM("childless", &peer->childless, parse_childless),
+ 		VICI_RULE_CUSTOM("fortigate_network_id", &peer->fortigate_network_id,
+ 						 parse_fortigate_network_id),
++		VICI_RULE_CUSTOM("fortigate_auth_key", &peer->fortigate_auth_skp,
++						 parse_fortigate_auth_key),
+ 		VICI_RULE_BOOL("send_certreq", &peer->send_certreq),
+ 		VICI_RULE_CUSTOM("send_cert", &peer->send_cert, parse_send_cert),
+ 		VICI_RULE_CUSTOM("ocsp", &peer->ocsp, parse_ocsp),
+@@ -2707,6 +2731,7 @@
+ 		.childless = peer.childless,
+ 		.send_fortigate_network_id = peer.fortigate_network_id >= 0,
+ 		.fortigate_network_id = peer.fortigate_network_id,
++		.fortigate_auth_skp = peer.fortigate_auth_skp,
+ 		.dscp = peer.dscp,
+ 	};
+ 	ike_cfg = ike_cfg_create(&ike);
+--- a/src/libcharon/sa/ikev2/authenticators/eap_authenticator.c
++++ b/src/libcharon/sa/ikev2/authenticators/eap_authenticator.c
+@@ -114,9 +114,62 @@
+ 	 * EAP identity of peer
+ 	 */
+ 	identification_t *eap_identity;
++
++	/**
++	 * FortiGate compatibility (charon.fortigate_compat)
++	 */
++	bool fortigate;
++
++	/**
++	 * Last EAP response sent as client, a FortiGate expects it once more to
++	 * continue with the next factor
++	 */
++	chunk_t last_response;
++
++	/**
++	 * EAP method a FortiGate announced for the next factor, 0 for none
++	 */
++	eap_type_t next_factor;
++
++	/**
++	 * Number of factors a FortiGate continued with
++	 */
++	int factors;
+ };
+ 
+ /**
++ * Maximum number of factors a FortiGate may continue with
++ */
++#define MAX_FORTIGATE_FACTORS 3
++
++/**
++ * Key for the AUTH payloads after EAP. Standard is the MSK of the EAP method.
++ * With charon.fortigate_compat and fortigate_auth_key = skp in the connection,
++ * none, so SK_pi/SK_pr key the AUTH payloads, as for EAP methods that derive
++ * no MSK. Verified 2026-12-11: after EAP-MSCHAPv2 and EAP-GTC, a FortiGate
++ * rejects the MSK-keyed AUTH with AUTHENTICATION_FAILED and accepts the
++ * SK_pi-keyed one.
++ *
++ * Never with EAP-only authentication (RFC 5998), where the MSK is all that
++ * authenticates the server. A FortiGate authenticates itself with a PSK or a
++ * certificate before EAP. require_mutual marks EAP-only: ike_auth_t calls
++ * is_mutual() via require_strict() before it passes the first EAP request to
++ * process_client(), which sets it while no method is loaded.
++ */
++static chunk_t get_auth_key(private_eap_authenticator_t *this)
++{
++	ike_cfg_t *ike_cfg;
++
++	ike_cfg = this->ike_sa->get_ike_cfg(this->ike_sa);
++	if (this->fortigate && !this->require_mutual && ike_cfg &&
++		ike_cfg->fortigate_auth_skp(ike_cfg))
++	{
++		return chunk_empty;
++	}
++	return this->msk;
++}
++
++/**
+  * load an EAP method
+  */
+ static eap_method_t *load_method(private_eap_authenticator_t *this,
+@@ -435,6 +488,17 @@
+ 		auth = this->ike_sa->get_auth_cfg(this->ike_sa, TRUE);
+ 		conf_type = (uintptr_t)auth->get(auth, AUTH_RULE_EAP_TYPE);
+ 		conf_vendor = (uintptr_t)auth->get(auth, AUTH_RULE_EAP_VENDOR);
++		if (this->next_factor)
++		{	/* a FortiGate continues with the method it announced in the
++			 * EAP-Success of the previous factor, accepted besides the
++			 * configured one, which the first factor has to use */
++			if (!vendor && type == this->next_factor)
++			{
++				conf_type = type;
++				conf_vendor = 0;
++			}
++			this->next_factor = 0;
++		}
+ 		if (conf_type != EAP_NAK &&
+ 		   (conf_type != type || conf_vendor != vendor))
+ 		{
+@@ -537,7 +601,8 @@
+ 	other_id = this->ike_sa->get_other_id(this->ike_sa);
+ 	keymat = (keymat_v2_t*)this->ike_sa->get_keymat(this->ike_sa);
+ 	if (!keymat->get_psk_sig(keymat, TRUE, init, nonce, this->int_auth,
+-							 this->msk, this->ppk, other_id, this->reserved,
++							 get_auth_key(this), this->ppk, other_id,
++							 this->reserved,
+ 							 &auth_data))
+ 	{
+ 		return FALSE;
+@@ -584,7 +649,8 @@
+ 		 my_id, auth_class_names, AUTH_CLASS_EAP);
+ 
+ 	if (!keymat->get_psk_sig(keymat, FALSE, init, nonce, this->int_auth,
+-							 this->msk, this->ppk, my_id, this->reserved,
++							 get_auth_key(this), this->ppk, my_id,
++							 this->reserved,
+ 							 &auth_data))
+ 	{
+ 		return FALSE;
+@@ -598,7 +664,8 @@
+ 	if (this->no_ppk_auth)
+ 	{
+ 		if (!keymat->get_psk_sig(keymat, FALSE, init, nonce, this->int_auth,
+-								 this->msk, chunk_empty, my_id, this->reserved,
++								 get_auth_key(this), chunk_empty, my_id,
++								 this->reserved,
+ 								 &auth_data))
+ 		{
+ 			DBG1(DBG_IKE, "failed adding NO_PPK_AUTH notify");
+@@ -678,6 +745,72 @@
+ 	return FAILED;
+ }
+ 
++/**
++ * Handle an EAP-Success with data from a FortiGate: the current factor passed,
++ * and the gateway continues with another EAP method in the same IKE_AUTH
++ * exchange. The MSK of the factor that passed is kept, as the following
++ * factor (e.g. EAP-GTC for a token) derives none.
++ *
++ * Verified 2026-12-11 with a user with email two-factor authentication: after
++ * EAP-MSCHAPv2 the FortiGate sends the EAP-Success 03 <id> 00 05 06, the
++ * trailing byte being the type of the next method (EAP-GTC). Once the client
++ * sent its last EAP-MSCHAPv2 response again, it requests the EAP-Identity
++ * again, then EAP-GTC with the prompt "Password" for the emailed code.
++ */
++static status_t fortigate_next_factor(private_eap_authenticator_t *this,
++									  eap_payload_t *in)
++{
++	eap_type_t type;
++	pen_t vendor;
++	chunk_t msk;
++
++	if (!this->method || !this->last_response.len)
++	{
++		DBG1(DBG_IKE, "received unexpected %N with data",
++			 eap_code_names, in->get_code(in));
++		return FAILED;
++	}
++	if (this->require_mutual)
++	{	/* a further factor would not be mutual, see get_auth_key() */
++		DBG1(DBG_IKE, "received %N with data, but EAP-only authentication "
++			 "allows no further factor", eap_code_names, in->get_code(in));
++		return FAILED;
++	}
++	if (++this->factors >= MAX_FORTIGATE_FACTORS)
++	{
++		DBG1(DBG_IKE, "received %N with data, but already completed %d "
++			 "factors", eap_code_names, in->get_code(in), this->factors);
++		return FAILED;
++	}
++	switch (this->method->get_msk(this->method, &msk))
++	{
++		case SUCCESS:
++			chunk_clear(&this->msk);
++			this->msk = chunk_clone(msk);
++			break;
++		case NOT_SUPPORTED:
++			break;
++		case FAILED:
++		default:
++			DBG1(DBG_IKE, "received %N but failed to establish MSK",
++				 eap_code_names, in->get_code(in));
++			return FAILED;
++	}
++	type = this->method->get_type(this->method, &vendor);
++	/* the trailing byte is the EAP type of the next method */
++	this->next_factor = in->get_data(in).ptr[4];
++	DBG1(DBG_IKE, "EAP method %N succeeded, %sMSK established, FortiGate "
++		 "continues with %N", eap_type_names, type,
++		 this->msk.ptr ? "" : "no ", eap_type_names, this->next_factor);
++	this->method->destroy(this->method);
++	this->method = NULL;
++
++	/* a FortiGate expects the last response once more before it sends the
++	 * request of the next method */
++	this->eap_payload = eap_payload_create_data(this->last_response);
++	return NEED_MORE;
++}
++
+ METHOD(authenticator_t, process_client, status_t,
+ 	private_eap_authenticator_t *this, message_t *message)
+ {
+@@ -712,17 +845,25 @@
+ 				eap_type_t type;
+ 				pen_t vendor;
+ 				auth_cfg_t *cfg;
++				chunk_t msk;
+ 
++				if (this->fortigate &&
++					eap_payload->get_data(eap_payload).len > 4)
++				{
++					return fortigate_next_factor(this, eap_payload);
++				}
+ 				if (!this->method)
+ 				{
+ 					DBG1(DBG_IKE, "received unexpected %N",
+ 						 eap_code_names, eap_payload->get_code(eap_payload));
+ 					return FAILED;
+ 				}
+-				switch (this->method->get_msk(this->method, &this->msk))
++				switch (this->method->get_msk(this->method, &msk))
+ 				{
+ 					case SUCCESS:
+-						this->msk = chunk_clone(this->msk);
++						/* replaces the MSK of an earlier FortiGate factor */
++						chunk_clear(&this->msk);
++						this->msk = chunk_clone(msk);
+ 						break;
+ 					case NOT_SUPPORTED:
+ 						break;
+@@ -770,6 +911,12 @@
+ {
+ 	if (this->eap_payload)
+ 	{
++		if (this->fortigate)
++		{
++			chunk_clear(&this->last_response);
++			this->last_response = chunk_clone(
++							this->eap_payload->get_data(this->eap_payload));
++		}
+ 		message->add_payload(message, (payload_t*)this->eap_payload);
+ 		this->eap_payload = NULL;
+ 		return NEED_MORE;
+@@ -819,7 +966,8 @@
+ 	DESTROY_IF(this->method);
+ 	DESTROY_IF(this->eap_payload);
+ 	DESTROY_IF(this->eap_identity);
+-	chunk_free(&this->msk);
++	chunk_clear(&this->last_response);
++	chunk_clear(&this->msk);
+ 	free(this);
+ }
+ 
+@@ -849,6 +997,8 @@
+ 		.received_nonce = received_nonce,
+ 		.sent_init = sent_init,
+ 		.sent_nonce = sent_nonce,
++		.fortigate = lib->settings->get_bool(lib->settings,
++								"%s.fortigate_compat", FALSE, lib->ns),
+ 	);
+ 	memcpy(this->reserved, reserved, sizeof(this->reserved));
+ 
+--- a/src/swanctl/swanctl.opt
++++ b/src/swanctl/swanctl.opt
+@@ -198,6 +198,17 @@
+ 	selects the dialup phase1 by it, the network-id configured there. Not sent
+ 	if not set.
+ 
++connections.<conn>.fortigate_auth_key = msk
++	Key for the AUTH payloads after EAP with a FortiGate (_msk_ or _skp_).
++
++	Key for the AUTH payloads after EAP as client if **charon.fortigate_compat**
++	is enabled in strongswan.conf. _msk_ uses the MSK of the EAP method, as RFC
++	7296 mandates. _skp_ uses none, so SK_pi and SK_pr key the AUTH payloads,
++	as a FortiGate expects after multi-factor authentication. Never applied with
++	EAP-only authentication. Note that _skp_ no longer binds the AUTH payloads
++	to the EAP authentication: with a PSK shared by many users, anyone knowing
++	it can impersonate the gateway.
++
+ connections.<conn>.send_certreq = yes
+ 	Send certificate requests payloads (_yes_ or _no_).
+ 
