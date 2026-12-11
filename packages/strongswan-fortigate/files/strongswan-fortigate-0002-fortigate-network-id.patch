@@ -1,0 +1,223 @@
+Linuxfabrik: FortiGate network ID (connections.<conn>.fortigate_network_id)
+
+Sends the network ID in a private notify (type 61520, one byte) in
+IKE_SA_INIT as initiator, as FortiClient does. A FortiGate with network-overlay
+selects the dialup phase1 by it. Verified 2026-12-11 against a FortiGate: with
+it the client reaches the network-overlay phase1, without it the FortiGate
+answers NO_PROPOSAL_CHOSEN; vendor IDs are not needed.
+
+--- a/src/libcharon/config/ike_cfg.h
++++ b/src/libcharon/config/ike_cfg.h
+@@ -240,6 +240,15 @@
+ 	childless_t (*childless)(ike_cfg_t *this);
+ 
+ 	/**
++	 * Get the network ID to send to a FortiGate, which selects the dialup
++	 * phase1 by it if network-overlay is enabled there.
++	 *
++	 * @param id			network ID
++	 * @return				TRUE if a network ID is configured
++	 */
++	bool (*get_fortigate_network_id)(ike_cfg_t *this, uint8_t *id);
++
++	/**
+ 	 * Get the first algorithm of a certain transform type that's contained in
+ 	 * any of the configured proposals.
+ 	 *
+@@ -304,6 +313,10 @@
+ 	fragmentation_t fragmentation;
+ 	/** Childless IKE_SA configuration */
+ 	childless_t childless;
++	/** Send fortigate_network_id to a FortiGate */
++	bool send_fortigate_network_id;
++	/** FortiGate network ID, see send_fortigate_network_id */
++	uint8_t fortigate_network_id;
+ 	/** DSCP value to send IKE packets with */
+ 	uint8_t dscp;
+ };
+--- a/src/libcharon/config/ike_cfg.c
++++ b/src/libcharon/config/ike_cfg.c
+@@ -117,6 +117,16 @@
+ 	childless_t childless;
+ 
+ 	/**
++	 * send a FortiGate network ID
++	 */
++	bool send_fortigate_network_id;
++
++	/**
++	 * FortiGate network ID
++	 */
++	uint8_t fortigate_network_id;
++
++	/**
+ 	 * DSCP value to use on sent IKE packets
+ 	 */
+ 	uint8_t dscp;
+@@ -163,6 +173,13 @@
+ 	return this->childless;
+ }
+ 
++METHOD(ike_cfg_t, get_fortigate_network_id, bool,
++	private_ike_cfg_t *this, uint8_t *id)
++{
++	*id = this->fortigate_network_id;
++	return this->send_fortigate_network_id;
++}
++
+ /**
+  * Common function for resolve_me/other
+  */
+@@ -411,6 +428,9 @@
+ 		this->force_encap == other->force_encap &&
+ 		this->fragmentation == other->fragmentation &&
+ 		this->childless == other->childless &&
++		this->send_fortigate_network_id ==
++									other->send_fortigate_network_id &&
++		this->fortigate_network_id == other->fortigate_network_id &&
+ 		streq(this->me, other->me) &&
+ 		streq(this->other, other->other) &&
+ 		this->my_port == other->my_port &&
+@@ -611,6 +631,7 @@
+ 			.force_encap = _force_encap_,
+ 			.fragmentation = _fragmentation,
+ 			.childless = _childless,
++			.get_fortigate_network_id = _get_fortigate_network_id,
+ 			.resolve_me = _resolve_me,
+ 			.resolve_other = _resolve_other,
+ 			.match_me = _match_me,
+@@ -636,6 +657,8 @@
+ 		.force_encap = data->force_encap,
+ 		.fragmentation = data->fragmentation,
+ 		.childless = data->childless,
++		.send_fortigate_network_id = data->send_fortigate_network_id,
++		.fortigate_network_id = data->fortigate_network_id,
+ 		.me = strdup(data->local),
+ 		.my_ranges = linked_list_create(),
+ 		.my_hosts = linked_list_create(),
+--- a/src/libcharon/plugins/vici/vici_config.c
++++ b/src/libcharon/plugins/vici/vici_config.c
+@@ -271,6 +271,7 @@
+ 	uint64_t dpd_timeout;
+ 	fragmentation_t fragmentation;
+ 	childless_t childless;
++	int fortigate_network_id;
+ 	unique_policy_t unique;
+ 	uint32_t keyingtries;
+ 	uint32_t local_port;
+@@ -395,6 +396,11 @@
+ 	DBG2(DBG_CFG, "  dpd_timeout = %llu", data->dpd_timeout);
+ 	DBG2(DBG_CFG, "  fragmentation = %u",  data->fragmentation);
+ 	DBG2(DBG_CFG, "  childless = %u",  data->childless);
++	if (data->fortigate_network_id >= 0)
++	{
++		DBG2(DBG_CFG, "  fortigate_network_id = %d",
++			 data->fortigate_network_id);
++	}
+ 	DBG2(DBG_CFG, "  unique = %N", unique_policy_names, data->unique);
+ 	DBG2(DBG_CFG, "  keyingtries = %u", data->keyingtries);
+ 	DBG2(DBG_CFG, "  reauth_time = %llu", data->reauth_time);
+@@ -1503,6 +1509,22 @@
+ }
+ 
+ /**
++ * Parse a FortiGate network ID (0-255)
++ */
++CALLBACK(parse_fortigate_network_id, bool,
++	int *out, chunk_t v)
++{
++	uint8_t id;
++
++	if (!vici_parse_uint8(&id, v))
++	{
++		return FALSE;
++	}
++	*out = id;
++	return TRUE;
++}
++
++/**
+  * Parse a cert_policy_t
+  */
+ CALLBACK(parse_send_cert, bool,
+@@ -1728,6 +1750,8 @@
+ 		VICI_RULE_TIME("dpd_timeout", &peer->dpd_timeout),
+ 		VICI_RULE_CUSTOM("fragmentation", &peer->fragmentation, parse_frag),
+ 		VICI_RULE_CUSTOM("childless", &peer->childless, parse_childless),
++		VICI_RULE_CUSTOM("fortigate_network_id", &peer->fortigate_network_id,
++						 parse_fortigate_network_id),
+ 		VICI_RULE_BOOL("send_certreq", &peer->send_certreq),
+ 		VICI_RULE_CUSTOM("send_cert", &peer->send_cert, parse_send_cert),
+ 		VICI_RULE_CUSTOM("ocsp", &peer->ocsp, parse_ocsp),
+@@ -2529,6 +2553,7 @@
+ 		.version = IKEV2,
+ 		.remote_port = IKEV2_UDP_PORT,
+ 		.fragmentation = FRAGMENTATION_YES,
++		.fortigate_network_id = -1,
+ 		.unique = UNIQUE_NO,
+ 		.keyingtries = 1,
+ 		.rekey_time = LFT_UNDEFINED,
+@@ -2680,6 +2705,8 @@
+ 		.force_encap = peer.encap,
+ 		.fragmentation = peer.fragmentation,
+ 		.childless = peer.childless,
++		.send_fortigate_network_id = peer.fortigate_network_id >= 0,
++		.fortigate_network_id = peer.fortigate_network_id,
+ 		.dscp = peer.dscp,
+ 	};
+ 	ike_cfg = ike_cfg_create(&ike);
+--- a/src/libcharon/sa/ikev2/tasks/ike_init.c
++++ b/src/libcharon/sa/ikev2/tasks/ike_init.c
+@@ -33,6 +33,15 @@
+ /** maximum retries to do with cookies/other ke methods */
+ #define MAX_RETRIES 5
+ 
++/**
++ * Private notify type of the network ID a FortiGate selects the dialup phase1
++ * by if network-overlay is enabled (connections.<conn>.fortigate_network_id).
++ * The value is the network ID as a single byte, as FortiClient sends it.
++ * Verified 2026-12-11: with it, a FortiGate selects the network-overlay phase1
++ * the client otherwise misses (NO_PROPOSAL_CHOSEN); vendor IDs not needed.
++ */
++#define FORTINET_NETWORK_ID 61520
++
+ /** maximum number of key exchanges (including the initial one) */
+ #define MAX_KEY_EXCHANGES (ADDITIONAL_KEY_EXCHANGE_7 - \
+ 						   ADDITIONAL_KEY_EXCHANGE_1 + 2)
+@@ -467,6 +476,19 @@
+ 	{
+ 		message->add_notify(message, FALSE, USE_PPK, chunk_empty);
+ 	}
++	/* a FortiGate with network-overlay selects the dialup phase1 by the
++	 * network ID of the client */
++	if (this->initiator)
++	{
++		uint8_t network_id;
++
++		if (ike_cfg->get_fortigate_network_id(ike_cfg, &network_id))
++		{
++			message->add_notify(message, FALSE,
++								(notify_type_t)FORTINET_NETWORK_ID,
++								chunk_from_thing(network_id));
++		}
++	}
+ 	/* notify the initiator if we accept childless IKE_SAs */
+ 	if (!this->initiator && ike_cfg->childless(ike_cfg) != CHILDLESS_NEVER)
+ 	{
+--- a/src/swanctl/swanctl.opt
++++ b/src/swanctl/swanctl.opt
+@@ -190,6 +190,14 @@
+ 	accepted in either role.  Finally, setting the option to _never_ disables
+ 	support for childless IKE_SAs as responder.
+ 
++connections.<conn>.fortigate_network_id =
++	Network ID to send to a FortiGate (_0_ to _255_).
++
++	Network ID to send in a private notify (type 61520) in IKE_SA_INIT as
++	initiator, as FortiClient does. A FortiGate with network-overlay enabled
++	selects the dialup phase1 by it, the network-id configured there. Not sent
++	if not set.
++
+ connections.<conn>.send_certreq = yes
+ 	Send certificate requests payloads (_yes_ or _no_).
+ 

@@ -1,0 +1,14 @@
+# Installed below /opt/strongswan-fortigate on purpose, so it runs
+# next to the strongswan package of the distribution instead of replacing it;
+# the FHS reserves /opt for add-on packages like this one.
+addFilter(r"dir-or-file-in-opt ")
+# strongSwan links its binaries with the runpath of its private library
+# directory, as Fedora's strongswan package does (below /opt here). Only that
+# runpath, so a leaked build path still fails.
+addFilter(r"binary-or-shlib-defines-rpath .* \(RUNPATH: /opt/strongswan-fortigate/lib/ipsec(/plugins:/opt/strongswan-fortigate/lib/ipsec)?\)$")
+# upstream's permissions: the directories for private keys (750) and
+# swanctl.conf, which holds secrets (640)
+addFilter(r"non-standard-dir-perm /etc/opt/strongswan-fortigate/swanctl/(ecdsa|pkcs12|pkcs8|private|rsa) 750")
+addFilter(r"non-readable /etc/opt/strongswan-fortigate/swanctl/swanctl.conf 640")
+# the license text of upstream, unchanged
+addFilter(r"incorrect-fsf-address /usr/share/licenses/strongswan-fortigate/COPYING")
