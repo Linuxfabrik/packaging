@@ -54,7 +54,15 @@ Source2:        install-venv.sh
 %define python_build_deps python311, python311-devel, python311-pip
 %define python_deps python311
 %else
+# venv links back to the interpreter used at build time. On EL, following
+# /usr/bin/python3 on the installed host can select a different minor version
+# and hide the bundled site-packages (monitoring-plugins#1815).
+# On Rocky 9 and 10 platform-python points directly to python3.9 and python3.12.
+%if 0%{?rhel} >= 9
+%global lfmp_python /usr/libexec/platform-python
+%else
 %global lfmp_python python3
+%endif
 %define python_build_deps python3 >= 3.9, python3-devel, python3-pip
 %define python_deps python3 >= 3.9
 %endif
@@ -153,6 +161,14 @@ install --mode 0644 --no-target-directory assets/bash-completion/linuxfabrik-mon
 # the same major release can read.
 install --directory %{buildroot}%{_datadir}/selinux/packages
 install --mode 0644 assets/selinux/%{name}.cil %{buildroot}%{_datadir}/selinux/packages/%{name}.cil
+%endif
+
+%if 0%{?rhel}
+%check
+# Check the immediate link, since resolving it on the build host would hide
+# a dependency on the target host's unversioned python3.
+target=$(readlink %{buildroot}%{_libdir}/%{name}/venv/bin/python3)
+test "$target" != /usr/bin/python3
 %endif
 
 %define sudoers_logging_src %{_datadir}/%{name}/sudoers/RedHat-logging.sudoers
