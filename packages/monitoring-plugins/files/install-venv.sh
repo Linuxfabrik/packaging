@@ -12,8 +12,22 @@
 
 set -e -o pipefail -u -x
 
-python="$1"
 venv="$2"
+
+# A venv links back to its interpreter by the path it was created with. Created
+# through an unversioned name such as python3, it follows wherever an
+# administrator points that name later, for example with `alternatives`, and the
+# other Python version no longer finds the site-packages of this one
+# (monitoring-plugins#1815). So resolve the name to the versioned binary first.
+# Verified with Python 3.9 on RHEL 9, 3.12 on RHEL 10, 3.11 on Debian 12, 3.13 on
+# Debian 13 and 3.14 on Fedora 43 and Ubuntu 26.04: /usr/bin/python3 is a
+# symbolic link to python3.x there, and the venv of python3.x still runs after
+# /usr/bin/python3 is pointed elsewhere.
+python="$(readlink --canonicalize-existing "$(command -v "$1")")"
+if [[ ! "$(basename "$python")" =~ ^python3\.[0-9]+$ ]]; then
+    echo "❌ $1 resolves to $python, which names no Python minor version" >&2
+    exit 1
+fi
 
 py_tag="py$("$python" -c 'import sys; print(f"{sys.version_info.major}{sys.version_info.minor}")')"
 requirements="lockfiles/$py_tag/requirements.txt"

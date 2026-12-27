@@ -50,6 +50,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+* Linuxfabrik Monitoring Plugins: the plugins keep working when `python3` on the host is switched to another Python version, for example with `alternatives` ([#1815](https://github.com/Linuxfabrik/monitoring-plugins/issues/1815)).
 * RPM packages carry a changelog entry for their own version instead of a fixed one.
 * The start page of repo.linuxfabrik.ch lists Debian releases in version order (11, 12, 13) instead of by codename.
 * The start page of repo.linuxfabrik.ch no longer shows an older testing version next to a newer release.

@@ -16,6 +16,25 @@ set -e -o pipefail -u
 plugin_dir=/usr/lib64/nagios/plugins
 venv=/usr/lib64/linuxfabrik-monitoring-plugins/venv
 
+echo "✅ Check the interpreter of the venv"
+# Follow the links inside the venv to the interpreter on the host. It has to be a
+# versioned binary such as /usr/bin/python3.9: a venv that points at python3
+# breaks once an administrator points that name at another Python version
+# (monitoring-plugins#1815).
+interpreter="$venv/bin/python"
+while [ -L "$interpreter" ] && [[ "$interpreter" == "$venv"/* ]]; do
+    target="$(readlink "$interpreter")"
+    [[ "$target" == /* ]] || target="$(dirname "$interpreter")/$target"
+    # debhelper turns the link into a relative one (../../../../bin/python3.13),
+    # so drop the `..` without following any further link
+    interpreter="$(realpath --no-symlinks "$target")"
+done
+if [[ ! "$(basename "$interpreter")" =~ ^python3\.[0-9]+$ ]]; then
+    echo "❌ $venv/bin/python points at $interpreter, which names no Python minor version"
+    exit 1
+fi
+echo "$venv/bin/python points at $interpreter"
+
 echo "✅ Check the bytecode in the venv"
 "$venv/bin/python" /files/check-bytecode.py
 
