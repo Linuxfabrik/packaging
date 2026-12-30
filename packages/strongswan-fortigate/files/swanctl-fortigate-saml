@@ -1,0 +1,527 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8; py-indent-offset: 4 -*-
+#
+# Author:  Linuxfabrik GmbH, Zurich, Switzerland
+# Contact: info (at) linuxfabrik (dot) ch
+#          https://www.linuxfabrik.ch/
+# License: The Unlicense, see LICENSE file.
+
+"""Connect strongswan-fortigate to a FortiGate dial-up VPN with SAML login.
+
+A FortiGate with SAML for IKEv2 (`set ike-saml-server` on the interface,
+`auth-ike-saml-port`) authenticates the client with EAP like any other dial-up
+tunnel. The difference is where the EAP credentials come from:
+
+1. The client invents a random UID and announces it together with a local
+   port: POST https://GATEWAY:SAML_PORT/saml_login?
+2. The FortiGate answers with the URL of its SAML start page. The user logs in
+   there with a browser, at the identity provider.
+3. After the login the FortiGate redirects the browser to
+   http://localhost:PORT/?tokenid=TOKEN&username=USER.
+4. The client connects with the UID as EAP identity and the token as EAP
+   password.
+
+Verified 2026-12-30 against a FortiGate with Microsoft Entra ID as identity
+provider, with strongswan-fortigate 6.2.0 on Fedora 44. Flow and request format
+match the open source clients quincampoix/fortigate-saml-vpn and
+TeaDrinkingProgrammer/archway-vpn.
+
+The program is started without privileges and does everything that talks to
+the network or the browser as the calling user. Only what needs the daemon runs
+as root, in a second instance of itself that it starts through sudo before the
+login (`--backend`): that one puts the UID as `eap_id` into the daemon, through
+a temporary swanctl.conf that includes the regular one, then waits for the
+token on its standard input, loads it over vici, initiates the tunnel and
+unloads the token again. The token is never written to disk and never part of
+a command line.
+"""
+
+import argparse
+import contextlib
+import http.client
+import http.server
+import json
+import os
+import re
+import secrets
+import signal
+import socket
+import ssl
+import subprocess  # nosec B404
+import sys
+import tempfile
+import time
+import urllib.parse
+
+# strongSwan's Python module for vici, the control interface of the daemon.
+# Fedora does not package it, so strongswan-fortigate ships the one of its own
+# source below its prefix.
+sys.path.insert(0, '/opt/strongswan-fortigate/lib/python')
+# root would otherwise leave a __pycache__ there that the package does not own
+sys.dont_write_bytecode = True
+import vici  # noqa: E402 (needs the two lines above)
+
+__author__ = 'Linuxfabrik GmbH, Zurich/Switzerland'
+__version__ = '2026123002'
+
+DESCRIPTION = """Connects strongswan-fortigate to a FortiGate dial-up VPN that
+                 uses SAML login (single sign-on in the browser). Fetches the
+                 login URL from the FortiGate, waits for the browser login,
+                 hands the one-time token to the daemon and initiates the
+                 tunnel. Run it as your own user: it calls sudo itself for the
+                 part that needs root. Disconnect as usual with
+                 `sudo swanctl-fortigate --terminate --ike CONNECTION`."""
+
+DEFAULT_REDIRECT_PORT = 8020
+# Default of `config system global` > `set auth-ike-saml-port` on a FortiGate.
+DEFAULT_SAML_PORT = 1001
+DEFAULT_TIMEOUT = 300
+
+SUDO = '/usr/bin/sudo'
+SWANCTL = '/opt/strongswan-fortigate/sbin/swanctl'
+SWANCTL_DIR = '/etc/opt/strongswan-fortigate/swanctl'
+VICI_SOCKET = '/run/strongswan-fortigate/charon.vici'
+XDG_OPEN = '/usr/bin/xdg-open'
+
+# What FortiClient for Linux sends. Verified: the FortiGate answers this
+# request with the script redirect to its SAML start page.
+USER_AGENT = 'FortiSSLVPN (Linux; SV1 [SV{v=02.01; f=05;}])'
+
+# The names end up in a swanctl.conf, the token in the daemon: accept nothing
+# that could break out of a setting. Tokens seen so far are 32 hex characters.
+RE_NAME = re.compile(r'[A-Za-z0-9_-]+')
+RE_REDIRECT = re.compile(r"""location(?:\.href)?\s*=\s*["']([^"']+)["']""")
+RE_TOKEN = re.compile(r'[A-Za-z0-9_-]{8,256}')
+RE_URL = re.compile(r'[!#-&(-;=?-\[\]-~]+')
+RE_UID = re.compile(r'[0-9A-F]{32}')
+
+# what the backend prints once the daemon is prepared for the login
+BACKEND_READY = 'ready'
+
+
+class SamlError(Exception):
+    """An error to report to the user without a traceback."""
+
+
+def redirect_port(value):
+    """Check --redirect-port: a port a user may listen on."""
+    port = int(value)
+    if not 1024 <= port <= 65535:
+        raise argparse.ArgumentTypeError('has to be between 1024 and 65535')
+    return port
+
+
+def parse_args():
+    """Parse the command line."""
+    parser = argparse.ArgumentParser(description=DESCRIPTION)
+    parser.add_argument(
+        '-V',
+        '--version',
+        action='version',
+        version=f'%(prog)s: v{__version__} by {__author__}',
+    )
+    parser.add_argument(
+        '--backend',
+        help=argparse.SUPPRESS,
+        metavar='UID',
+    )
+    parser.add_argument(
+        '--child',
+        help='Name of the child to initiate. Default: the name of the connection.',
+    )
+    parser.add_argument(
+        '--gateway',
+        help='Host name of the FortiGate as in its TLS certificate. '
+        'Example: `--gateway=vpn.example.com`.',
+    )
+    parser.add_argument(
+        '--insecure',
+        action='store_true',
+        help='Do not verify the TLS certificate of the FortiGate. The login '
+        'URL then comes from an unauthenticated host. Default: %(default)s',
+    )
+    parser.add_argument(
+        '--no-browser',
+        action='store_true',
+        help='Only print the login URL instead of also opening it in the '
+        'browser. Default: %(default)s',
+    )
+    parser.add_argument(
+        '--redirect-port',
+        default=DEFAULT_REDIRECT_PORT,
+        help='Local TCP port on 127.0.0.1 to which the FortiGate redirects '
+        'the browser after the login. Default: %(default)s',
+        type=redirect_port,
+    )
+    parser.add_argument(
+        '--saml-port',
+        default=DEFAULT_SAML_PORT,
+        help='TCP port of the SAML login on the FortiGate '
+        '(`auth-ike-saml-port`). Default: %(default)s',
+        type=int,
+    )
+    parser.add_argument(
+        '--timeout',
+        default=DEFAULT_TIMEOUT,
+        help='Seconds to wait for the login in the browser. Default: %(default)s',
+        type=int,
+    )
+    parser.add_argument(
+        'connection',
+        help='Name of the connection in the swanctl configuration.',
+    )
+    return parser.parse_args()
+
+
+def vici_request(command, message):
+    """Send load-shared or unload-shared to the daemon."""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(10)
+            sock.connect(VICI_SOCKET)
+            getattr(vici.Session(sock), command)(message)
+    except OSError as e:
+        raise SamlError(
+            f'Cannot talk to the daemon on {VICI_SOCKET} ({e}). '
+            'Is strongswan-fortigate.service running?'
+        ) from e
+    except (
+        vici.exception.CommandException,
+        vici.exception.DeserializationException,
+        vici.exception.SessionException,
+    ) as e:
+        raise SamlError(f'The daemon refused {command}: {e}') from e
+
+
+def fetch_login_url(gateway, saml_port, uid, redirect_port, insecure):
+    """Announce UID and redirect port, return the URL of the SAML start page."""
+    context = ssl.create_default_context()
+    if insecure:
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+    body = json.dumps(
+        {'type': 'rawData', 'bytes': f'UID={uid}&REDIRECT_PORT={redirect_port}'}
+    )
+    conn = http.client.HTTPSConnection(gateway, saml_port, context=context, timeout=30)
+    try:
+        conn.request(
+            'POST',
+            '/saml_login?',
+            body=body,
+            headers={'Content-Type': 'application/json', 'User-Agent': USER_AGENT},
+        )
+        response = conn.getresponse()
+        html = response.read(65536).decode(errors='replace')
+    except ssl.SSLCertVerificationError as e:
+        raise SamlError(
+            f'The TLS certificate of {gateway}:{saml_port} is not trusted '
+            f'({e.verify_message}). Check --gateway, or use '
+            '--insecure if you accept that.'
+        ) from e
+    except (OSError, http.client.HTTPException) as e:
+        raise SamlError(
+            f'The SAML login on https://{gateway}:{saml_port} is not '
+            f'reachable ({e}). Check --gateway and --saml-port.'
+        ) from e
+    finally:
+        conn.close()
+    match = RE_REDIRECT.search(html)
+    if response.status != 200 or not match:
+        raise SamlError(
+            f'https://{gateway}:{saml_port}/saml_login answered with HTTP '
+            f'{response.status} and without a login URL. Is SAML for IKE '
+            'enabled on this port?'
+        )
+    # a FortiGate may answer with a path only
+    try:
+        url = urllib.parse.urljoin(f'https://{gateway}:{saml_port}/', match.group(1))
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        url, parts = match.group(1), None
+    # The URL comes from the network, is printed to the terminal and opened
+    # in the browser: nothing but https and printable ASCII without the
+    # characters a URL does not need.
+    if (
+        not parts
+        or parts.scheme != 'https'
+        or not parts.hostname
+        or not RE_URL.fullmatch(url)
+    ):
+        raise SamlError(f'The FortiGate answered with an unusable login URL: {url!r}')
+    return url
+
+
+class CallbackHandler(http.server.BaseHTTPRequestHandler):
+    """Take the token from the redirect of the FortiGate."""
+
+    # Browsers open connections ahead of time without sending a request;
+    # do not let one of them block the single-threaded server.
+    timeout = 5
+
+    def do_GET(self):
+        """Handle the redirect, ignore everything else (e.g. /favicon.ico)."""
+        # The redirect is a navigation of the browser to this port. Turn down
+        # requests that a web page triggers in the background (an image, a
+        # script) or that reach the port under another name. The FortiGate
+        # redirects to `localhost`; verified against a FortiGate.
+        port = self.server.server_address[1]
+        if (
+            self.headers.get('Host') not in (f'127.0.0.1:{port}', f'localhost:{port}')
+            or self.headers.get('Sec-Fetch-Dest', 'document') != 'document'
+        ):
+            self.send_error(403)
+            return
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        token = query.get('tokenid', [''])[0]
+        if not RE_TOKEN.fullmatch(token):
+            self.send_error(404)
+            return
+        self.server.token = token
+        self.server.username = query.get('username', ['unknown'])[0]
+        body = (
+            b'<!DOCTYPE html><html><body><p>Login received, the VPN is '
+            b'connecting. You can close this tab.</p></body></html>'
+        )
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/html; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format, *args):
+        """Keep the token, which is part of the request line, out of the output."""
+
+
+def open_browser(url):
+    """Open the URL in the browser of the user, return whether that was tried."""
+    # never a browser as root
+    if os.geteuid() == 0:
+        return False
+    try:
+        subprocess.Popen(  # nosec B603
+            [XDG_OPEN, url],
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+        )
+    except OSError:
+        return False
+    return True
+
+
+def wait_for_token(server, timeout):
+    """Serve requests until the redirect with the token arrives."""
+    server.token = None
+    server.username = None
+    deadline = time.monotonic() + timeout
+    while server.token is None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise SamlError(f'No login within {timeout} seconds.')
+        server.timeout = remaining
+        server.handle_request()
+    return server.token, server.username
+
+
+def load_eap_id(connection, uid):
+    """Set the UID as `eap_id` of the connection in the daemon.
+
+    swanctl reads a temporary file that includes the regular swanctl.conf and
+    overrides this one setting. The file has to be next to swanctl.conf:
+    swanctl resolves certificates and keys relative to the file it loads, and
+    unloads every connection that is not in it. Verified against the swanctl
+    source of strongSwan, master of 2026-12 (load_swanctl_conf(), load_conns()).
+    """
+    fd, path = tempfile.mkstemp(dir=SWANCTL_DIR, prefix='.saml-', suffix='.conf')
+    try:
+        with os.fdopen(fd, 'w') as f:
+            f.write(
+                f'include {SWANCTL_DIR}/swanctl.conf\n'
+                'connections {\n'
+                f'    {connection} {{\n'
+                '        local {\n'
+                f'            eap_id = {uid}\n'
+                '        }\n'
+                '    }\n'
+                '}\n'
+            )
+        result = subprocess.run(  # nosec B603
+            [SWANCTL, '--load-conns', '--file', path],
+            capture_output=True,
+            check=False,
+            text=True,
+        )
+    finally:
+        os.unlink(path)
+    if result.returncode != 0:
+        raise SamlError(
+            f'Loading the connections failed:\n{result.stdout}{result.stderr}'
+        )
+
+
+def check_connection(connection):
+    """Fail before the login if the daemon does not know the connection."""
+    result = subprocess.run(  # nosec B603
+        [SWANCTL, '--list-conns'],
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+    if result.returncode != 0:
+        raise SamlError(f'Listing the connections failed:\n{result.stderr}')
+    # one line per connection starts in the first column: `NAME: IKEv2, ...`
+    if not any(
+        line.startswith(f'{connection}: ') for line in result.stdout.splitlines()
+    ):
+        raise SamlError(
+            f'The daemon has no connection {connection!r}. Check the name, '
+            'and load the configuration with `swanctl-fortigate --load-all`.'
+        )
+
+
+def backend(connection, child, uid):
+    """The part that runs as root: prepare the daemon, then connect."""
+    if os.geteuid() != 0:
+        raise SamlError('The backend has to run as root.')
+    if not RE_UID.fullmatch(uid):
+        raise SamlError('Unsupported UID.')
+    if not os.path.exists(VICI_SOCKET):
+        raise SamlError(
+            f'{VICI_SOCKET} is missing. Start the daemon with '
+            '`sudo systemctl start strongswan-fortigate`.'
+        )
+    # unload the token as well if the terminal closes or the program is killed
+    for signum in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(signum, lambda signum, _frame: sys.exit(128 + signum))
+
+    # before the login: an error in the configuration must not waste it
+    check_connection(connection)
+    load_eap_id(connection, uid)
+    print(BACKEND_READY, flush=True)
+
+    token = sys.stdin.readline().strip()
+    if not token:
+        # the frontend gave up and has said why
+        return 1
+    if not RE_TOKEN.fullmatch(token):
+        raise SamlError('Unsupported character in the token.')
+    secret_id = f'eap-saml-{connection}'
+    try:
+        vici_request(
+            'load_shared',
+            {'id': secret_id, 'type': 'EAP', 'data': token, 'owners': [uid]},
+        )
+        # The log of swanctl goes to the terminal directly. Through the pipe
+        # to the frontend it would only show up at the end, swanctl buffers.
+        result = subprocess.run(  # nosec B603
+            [SWANCTL, '--initiate', '--ike', connection, '--child', child],
+            check=False,
+            stdout=sys.stderr,
+        )
+    finally:
+        # a second signal must not interrupt the unloading
+        for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+            signal.signal(signum, signal.SIG_IGN)
+        # The FortiGate accepts the token once, so nothing needs it anymore.
+        # The daemon keeps the UID as eap_id until the next
+        # `swanctl-fortigate --load-conns`, which is harmless.
+        try:
+            vici_request('unload_shared', {'id': secret_id})
+        except SamlError as e:
+            print(
+                f'The token is still loaded in the daemon ({e}). Remove it '
+                'with `sudo swanctl-fortigate --load-creds`.',
+                file=sys.stderr,
+            )
+    return result.returncode
+
+
+def start_backend(connection, child, uid):
+    """Start the backend as root and wait until it has prepared the daemon."""
+    cmd = [
+        os.path.realpath(__file__),
+        f'--backend={uid}',
+        f'--child={child}',
+        connection,
+    ]
+    if os.geteuid() != 0:
+        # sudo asks for the password on the terminal, not on the pipe
+        cmd.insert(0, SUDO)
+    try:
+        proc = subprocess.Popen(  # nosec B603
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+    except OSError as e:
+        raise SamlError(f'Cannot run {cmd[0]} ({e}).') from e
+    if proc.stdout.readline().strip() != BACKEND_READY:
+        # sudo or the backend have said why
+        proc.stdin.close()
+        sys.exit(proc.wait() or 1)
+    return proc
+
+
+def main():
+    """The main function. This is where the magic happens."""
+    args = parse_args()
+
+    child = args.child or args.connection
+    for name in (args.connection, child):
+        if not RE_NAME.fullmatch(name):
+            raise SamlError(f'Unsupported character in the name {name!r}.')
+    if args.backend:
+        return backend(args.connection, child, args.backend)
+    if not args.gateway:
+        raise SamlError('--gateway is required.')
+
+    # a new UID per login, 32 hex characters as in the verified flow
+    uid = secrets.token_hex(16).upper()
+
+    try:
+        server = http.server.HTTPServer(
+            ('127.0.0.1', args.redirect_port), CallbackHandler
+        )
+    except OSError as e:
+        raise SamlError(
+            f'Cannot listen on 127.0.0.1:{args.redirect_port} ({e}). '
+            'Is another login still waiting?'
+        ) from e
+    with server:
+        proc = start_backend(args.connection, child, uid)
+        try:
+            url = fetch_login_url(
+                args.gateway, args.saml_port, uid, args.redirect_port, args.insecure
+            )
+            if args.no_browser or not open_browser(url):
+                print('Open this URL in your browser and log in:')
+            else:
+                print('Log in in the browser. If none has opened, open this URL:')
+            print(f'\n    {url}\n', flush=True)
+            token, username = wait_for_token(server, args.timeout)
+
+            # Whoever reaches the local port first provides the token. Show
+            # the account, so that a login other than the expected one gets
+            # noticed.
+            print(f'Logged in as {username!r}, connecting.', flush=True)
+            proc.stdin.write(f'{token}\n')
+        finally:
+            # without a token this tells the backend to give up
+            with contextlib.suppress(OSError):
+                proc.stdin.close()
+            for line in proc.stdout:
+                print(line, end='', flush=True)
+            proc.wait()
+    # killed by a signal: report it the way a shell does
+    return proc.returncode if proc.returncode >= 0 else 128 - proc.returncode
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except SamlError as e:
+        print(e, file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(130)

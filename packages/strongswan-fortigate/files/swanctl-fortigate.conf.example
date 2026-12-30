@@ -9,6 +9,14 @@
 # The FortiGate side: phase1-interface with `type dynamic`, `ike-version 2`,
 # `mode-cfg enable`, `eap enable`, a psksecret and an authusrgrp.
 #
+# With SAML login (`set ike-saml-server` on the FortiGate) the user name and
+# password come from a login in the browser instead: set `auth = eap`, leave
+# out `eap_id`, the `eap-fortigate` secret and `fortigate_auth_key`, set
+# `dpd_action = clear` (reconnecting needs a new login) and connect as your
+# own user, sudo is called where needed:
+#
+#   swanctl-fortigate-saml --gateway=vpn.example.com fortigate
+#
 # DNS servers the FortiGate sends are not used (no resolve plugin). The log:
 # journalctl --unit strongswan-fortigate
 
