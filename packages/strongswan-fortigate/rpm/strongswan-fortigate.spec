@@ -11,6 +11,9 @@
 # - one package with the swanctl/vici daemon (charon-systemd) and the plugins
 #   a FortiGate client needs: no ipsec starter (stroke), charon-nm, TNC, SQL,
 #   libipsec, resolve plugin, language bindings or man page prefixing
+# - swanctl-fortigate-saml, Linuxfabrik's helper for the SAML login, and for
+#   it the Python vici module of the source (MIT), private below the prefix:
+#   Fedora has no python3-vici. Verified 2026-12-30 on Fedora 44.
 # - a strongswan.conf that keeps the daemon apart from the one of the
 #   distribution (random IKE ports, reqids, routing table 221)
 # - Python regenerates the configuration and man pages from the patched option
@@ -48,7 +51,7 @@ Name:           strongswan-fortigate
 Version:        %{pkg_version}
 Release:        %{pkg_release}%{?dist}
 Summary:        IKEv2 client (strongSwan) for FortiGate dial-up VPNs
-License:        GPL-2.0-or-later
+License:        GPL-2.0-or-later AND MIT
 URL:            https://www.strongswan.org/
 Source0:        https://download.strongswan.org/strongswan-%{version}.tar.bz2
 Source1:        https://download.strongswan.org/strongswan-%{version}.tar.bz2.sig
@@ -63,6 +66,7 @@ Source3:        strongswan-fortigate.conf
 Source4:        strongswan-fortigate.service
 Source5:        strongswan-fortigate-tmpfiles.conf
 Source6:        swanctl-fortigate.conf.example
+Source7:        swanctl-fortigate-saml
 # https://github.com/strongswan/strongswan/issues/1198  (also pinged upstream via email)
 Patch1:         strongswan-5.9.7-error-no-format.patch
 Patch11:        strongswan-fortigate-0001-eap-gtc-token-command.patch
@@ -85,6 +89,11 @@ BuildRequires:  systemd-devel
 BuildRequires:  systemd-rpm-macros
 # timeout(1) for the token command of the eap-gtc plugin
 Requires:       coreutils
+# swanctl-fortigate-saml, which calls sudo for the part that needs root
+Requires:       python3
+Requires:       sudo
+# xdg-open, with which swanctl-fortigate-saml opens the browser for the login
+Recommends:     xdg-utils
 Requires(post): systemd
 Requires(preun): systemd
 Requires(postun): systemd
@@ -93,7 +102,8 @@ Requires(postun): systemd
 strongSwan IKE daemon (swanctl) with patches for FortiGate dial-up VPNs:
 the second factor after EAP-MSCHAPv2 (e.g. a code sent by email, entered
 through a command such as a desktop popup) and the network ID of a phase1
-with network-overlay. Installed below /opt/strongswan-fortigate
+with network-overlay. A helper connects tunnels with SAML login (single
+sign-on in the browser). Installed below /opt/strongswan-fortigate
 next to the strongswan package of the distribution, controlled with
 swanctl-fortigate and strongswan-fortigate.service.
 
@@ -102,6 +112,7 @@ swanctl-fortigate and strongswan-fortigate.service.
 %{gpgverify} --keyring='%{SOURCE2}' --signature='%{SOURCE1}' --data='%{SOURCE0}'
 %autosetup -n strongswan-%{version} -p1
 cp %{SOURCE6} .
+cp src/libcharon/plugins/vici/python/LICENSE LICENSE.python-vici
 
 
 %build
@@ -167,6 +178,9 @@ install -D -m 0644 %{SOURCE5} %{buildroot}%{_tmpfilesdir}/strongswan-fortigate.c
 install -d -m 0755 %{buildroot}%{sw_rundir}
 install -d -m 0755 %{buildroot}%{_sbindir}
 ln -s %{sw_prefix}/sbin/swanctl %{buildroot}%{_sbindir}/swanctl-fortigate
+install -m 0755 %{SOURCE7} %{buildroot}%{_sbindir}/swanctl-fortigate-saml
+install -d -m 0755 %{buildroot}%{sw_prefix}/lib/python/vici
+install -m 0644 src/libcharon/plugins/vici/python/vici/*.py %{buildroot}%{sw_prefix}/lib/python/vici/
 
 
 %post
@@ -182,13 +196,14 @@ ln -s %{sw_prefix}/sbin/swanctl %{buildroot}%{_sbindir}/swanctl-fortigate
 
 %files
 %doc README NEWS swanctl-fortigate.conf.example
-%license COPYING
+%license COPYING LICENSE.python-vici
 %{sw_prefix}
 %dir %attr(0755,root,root) %{sw_sysconfdir}
 %config(noreplace) %{sw_sysconfdir}/*
 %{_unitdir}/strongswan-fortigate.service
 %{_tmpfilesdir}/strongswan-fortigate.conf
 %{_sbindir}/swanctl-fortigate
+%{_sbindir}/swanctl-fortigate-saml
 %dir %{sw_rundir}
 
 
